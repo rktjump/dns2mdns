@@ -10,8 +10,9 @@ import (
 	"sync"
 	"time"
 
+	"codeberg.org/miekg/dns"
+	"codeberg.org/miekg/dns/dnsutil"
 	"github.com/bluele/gcache"
-	"github.com/miekg/dns"
 )
 
 const defaultCacheSize = 1000 // in number of elements
@@ -21,15 +22,20 @@ type item struct {
 	when time.Time // time when m was cached
 }
 
+type Cache interface {
+	Get(request *dns.Msg) (*dns.Msg, bool)
+	Set(m *dns.Msg)
+}
+
 // Cache holds the cache objects in memory
-type Cache struct {
+type DnsCache struct {
 	items        gcache.Cache // cache
 	cacheSize    int          // cache size
 	sync.RWMutex              // lock
 }
 
 // Get returns the dns response for the provided request if found
-func (c *Cache) Get(request *dns.Msg) (*dns.Msg, bool) {
+func (c *DnsCache) Get(request *dns.Msg) (*dns.Msg, bool) {
 	if request == nil {
 		return nil, false
 	}
@@ -53,13 +59,13 @@ func (c *Cache) Get(request *dns.Msg) (*dns.Msg, bool) {
 
 	if err != nil {
 		// real error
-		log.Printf("can't get response for %s from cache: %s", request.Question[0].Name, err)
+		log.Printf("can't get response for %s from cache: %s", request.Question[0].Header().Name, err)
 		return nil, false
 	}
 
 	cachedValue, ok := rawValue.(item)
 	if !ok {
-		log.Printf("entry with invalid type in cache for %s", request.Question[0].Name)
+		log.Printf("entry with invalid type in cache for %s", request.Question[0].Header().Name)
 		return nil, false
 	}
 
@@ -68,7 +74,7 @@ func (c *Cache) Get(request *dns.Msg) (*dns.Msg, bool) {
 }
 
 // Set saves a new dns message (question/answer) into the cache
-func (c *Cache) Set(m *dns.Msg) {
+func (c *DnsCache) Set(m *dns.Msg) {
 	if m == nil {
 		return // no-op
 	}
@@ -114,8 +120,8 @@ func isCacheable(m *dns.Msg) bool {
 		return false
 	}
 
-	qName := m.Question[0].Name
-	qType := m.Question[0].Qtype
+	qName := m.Question[0].Header().Name
+	qType := dns.RRToType(m.Question[0])
 
 	ttl := findLowestTTL(m)
 	if ttl == 0 {
@@ -136,7 +142,7 @@ func isCacheable(m *dns.Msg) bool {
 
 		found := false
 		for _, rr := range m.Answer {
-			if rr.Header().Rrtype == dns.TypeA || rr.Header().Rrtype == dns.TypeAAAA {
+			if dns.RRToType(rr) == dns.TypeA || dns.RRToType(rr) == dns.TypeAAAA {
 				found = true
 				break
 			}
@@ -179,12 +185,12 @@ func findLowestTTL(m *dns.Msg) uint32 {
 	return ttl
 }
 
-func getTTLIfLower(h *dns.RR_Header, ttl uint32) uint32 {
-	if h.Rrtype == dns.TypeOPT {
+func getTTLIfLower(h *dns.Header, ttl uint32) uint32 {
+	if dns.RRToType(h) == dns.TypeOPT {
 		return ttl
 	}
-	if h.Ttl < ttl {
-		return h.Ttl
+	if h.TTL < ttl {
+		return h.TTL
 	}
 	return ttl
 }
@@ -201,13 +207,14 @@ func key(m *dns.Msg) (bool, string) {
 	}
 
 	q := m.Question[0]
-	b := make([]byte, 1+2+2+len(q.Name))
+	b := make([]byte, 1+2+2+len(q.Header().Name))
 
 	// put do
-	opt := m.IsEdns0()
+	isEdns0 := len(m.Pseudo) > 0 // is edns0
 	do := false
-	if opt != nil {
-		do = opt.Do()
+	if isEdns0 {
+		do = m.Security
+
 	}
 	if do {
 		b[0] = 1
@@ -216,9 +223,9 @@ func key(m *dns.Msg) (bool, string) {
 	}
 
 	// put qtype, qclass, name
-	binary.BigEndian.PutUint16(b[1:], q.Qtype)
-	binary.BigEndian.PutUint16(b[3:], q.Qclass)
-	name := strings.ToLower(q.Name)
+	binary.BigEndian.PutUint16(b[1:], dns.RRToType(q))
+	binary.BigEndian.PutUint16(b[3:], q.Header().Class)
+	name := strings.ToLower(q.Header().Name)
 	copy(b[5:], name)
 	return true, string(b)
 }
@@ -232,7 +239,8 @@ func toItem(m *dns.Msg) item {
 
 func (i *item) fromItem(request *dns.Msg) *dns.Msg {
 	response := &dns.Msg{}
-	response.SetReply(request)
+	// response.SetReply(request)
+	dnsutil.SetReply(response, request)
 
 	response.Authoritative = false
 	response.AuthenticatedData = i.m.AuthenticatedData
@@ -246,23 +254,25 @@ func (i *item) fromItem(request *dns.Msg) *dns.Msg {
 		newttl = uint32(timeleft)
 	}
 	for _, r := range i.m.Answer {
-		answer := dns.Copy(r)
-		answer.Header().Ttl = newttl
+		answer := r.Clone()
+		answer.Header().TTL = newttl
 		response.Answer = append(response.Answer, answer)
 	}
 	for _, r := range i.m.Ns {
-		ns := dns.Copy(r)
-		ns.Header().Ttl = newttl
+		ns := r.Clone()
+		ns.Header().TTL = newttl
 		response.Ns = append(response.Ns, ns)
 	}
 	for _, r := range i.m.Extra {
 		// don't return OPT records as these are hop-by-hop
-		if r.Header().Rrtype == dns.TypeOPT {
+		if dns.RRToType(r) == dns.TypeOPT {
 			continue
 		}
-		extra := dns.Copy(r)
-		extra.Header().Ttl = newttl
+		extra := r.Clone()
+		extra.Header().TTL = newttl
 		response.Extra = append(response.Extra, extra)
 	}
 	return response
 }
+
+var _ Cache = &DnsCache{}

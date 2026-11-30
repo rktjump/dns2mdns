@@ -4,9 +4,8 @@ CC := CGO_ENABLED=0 go build -ldflags "-w -s" -trimpath -a -installsuffix cgo
 SOURCES := $(shell find . -type f -name '*.go')
 BIN := dns2mdns
 
-.PHONY: all fmt docker clean
-
-all: dns2mdns
+.PHONY: all
+all: $(BIN)
 
 update-deps: go.mod
 	GOPROXY=direct go get -u ./...
@@ -15,13 +14,15 @@ update-deps: go.mod
 deps: go.mod
 	GOPROXY=direct go mod download
 
+.PHONY: docker
 docker: Dockerfile
-	docker build -t="lanrat/dns2mdns" .
+	docker build .
 
 $(BIN): $(SOURCES) go.mod go.sum
 	$(CC) -o $@ 
 
-check: | lint check1 check2
+.PHONY: check
+check: | check1 check2
 
 check1:
 	golangci-lint run
@@ -29,11 +30,10 @@ check1:
 check2:
 	staticcheck -f stylish -checks all ./...
 
-lint:
-	golint ./...
-
+.PHONY: clean
 clean:
-	rm $(BIN)
+	rm $(BIN) || true
 
+.PHONY: fmt
 fmt:
 	gofmt -s -w -l .
