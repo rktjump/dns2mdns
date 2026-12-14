@@ -107,8 +107,6 @@ func main() {
 	}
 
 	mdnsResolver := mdns.NewMiekgMdnsResolver(ifs)
-	// mdnsResolver := mdns.NewPionMdnsResolver(ifs)
-
 	err = dnsServer.StartServer(context.Background(), mdnsResolver,
 		*listenAddr, *listenPort, zone, *requestTimeout, *disableCache)
 	if err != nil {
