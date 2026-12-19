@@ -4,7 +4,7 @@ package cache
 
 import (
 	"encoding/binary"
-	"log"
+	"log/slog"
 	"math"
 	"strings"
 	"sync"
@@ -42,7 +42,7 @@ func (c *DnsCache) Get(request *dns.Msg) (*dns.Msg, bool) {
 	// create key for request
 	ok, key := key(request)
 	if !ok {
-		log.Printf("key returned !ok")
+		slog.Debug("key returned !ok")
 		return nil, false
 	}
 	c.Lock()
@@ -59,13 +59,16 @@ func (c *DnsCache) Get(request *dns.Msg) (*dns.Msg, bool) {
 
 	if err != nil {
 		// real error
-		log.Printf("can't get response for %s from cache: %s", request.Question[0].Header().Name, err)
+		slog.Debug("can't get response from cache: %s",
+			slog.String("name", request.Question[0].Header().Name),
+			slog.Any("error", err))
 		return nil, false
 	}
 
 	cachedValue, ok := rawValue.(item)
 	if !ok {
-		log.Printf("entry with invalid type in cache for %s", request.Question[0].Header().Name)
+		slog.Debug("entry with invalid type in cache",
+			slog.String("name", request.Question[0].Header().Name))
 		return nil, false
 	}
 
@@ -102,7 +105,7 @@ func (c *DnsCache) Set(m *dns.Msg) {
 	ttl := time.Duration(findLowestTTL(m)) * time.Second
 	err := c.items.SetWithExpire(key, i, ttl)
 	if err != nil {
-		log.Printf("Couldn't set cache item")
+		slog.Debug("Couldn't set cache item")
 	}
 }
 
@@ -110,13 +113,13 @@ func (c *DnsCache) Set(m *dns.Msg) {
 func isCacheable(m *dns.Msg) bool {
 	// truncated messages aren't valid
 	if m.Truncated {
-		log.Printf("Refusing to cache truncated message")
+		slog.Debug("Refusing to cache truncated message")
 		return false
 	}
 
 	// if has wrong number of questions, also don't cache
 	if len(m.Question) != 1 {
-		log.Printf("Refusing to cache message with wrong number of questions")
+		slog.Debug("Refusing to cache message with wrong number of questions")
 		return false
 	}
 
@@ -129,14 +132,17 @@ func isCacheable(m *dns.Msg) bool {
 	}
 
 	if m.Rcode != dns.RcodeSuccess && m.Rcode != dns.RcodeNameError {
-		log.Printf("%s: refusing to cache message with response type %s", qName, dns.RcodeToString[m.Rcode])
+		slog.Debug("refusing to cache message with response type %s",
+			slog.String("name", qName),
+			slog.String("responseType", dns.RcodeToString[m.Rcode]))
 		return false
 	}
 
 	if m.Rcode == dns.RcodeSuccess && (qType == dns.TypeA || qType == dns.TypeAAAA) {
 		// Now verify that it contains at least one A or AAAA record
 		if len(m.Answer) == 0 {
-			log.Printf("%s: refusing to cache a NOERROR response with no answers", qName)
+			slog.Debug("refusing to cache a NOERROR response with no answers",
+				slog.String("name", qName))
 			return false
 		}
 
@@ -149,7 +155,8 @@ func isCacheable(m *dns.Msg) bool {
 		}
 
 		if !found {
-			log.Printf("%s: refusing to cache a response with no A and AAAA answers", qName)
+			slog.Debug("refusing to cache a response with no A and AAAA answers",
+				slog.String("name", qName))
 			return false
 		}
 	}
@@ -202,7 +209,8 @@ func getTTLIfLower(h *dns.Header, ttl uint32) uint32 {
 // name
 func key(m *dns.Msg) (bool, string) {
 	if len(m.Question) != 1 {
-		log.Printf("got msg with len(m.Question) != 1: %d", len(m.Question))
+		slog.Debug("got msg with len(m.Question) != 1",
+			slog.Int("length", len(m.Question)))
 		return false, ""
 	}
 
@@ -239,7 +247,6 @@ func toItem(m *dns.Msg) item {
 
 func (i *item) fromItem(request *dns.Msg) *dns.Msg {
 	response := &dns.Msg{}
-	// response.SetReply(request)
 	dnsutil.SetReply(response, request)
 
 	response.Authoritative = false
