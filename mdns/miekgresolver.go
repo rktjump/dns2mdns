@@ -113,6 +113,7 @@ func (m MiekgMdnsResolver) Lookup(
 	if err != nil {
 		return nil, err
 	}
+	defer closeConns(conns)
 
 	msg, err := makeMdnsMsg(name, queryType)
 	if err != nil {
@@ -178,12 +179,21 @@ func listenUDPOnInterface(network string, laddr *net.UDPAddr, iface *net.Interfa
 	return conn, nil
 }
 
+func closeConns(conns []*net.UDPConn) {
+	for _, c := range conns {
+		if c != nil {
+			c.Close()
+		}
+	}
+}
+
 func makeConns(ifaces []net.Interface) ([]*net.UDPConn, error) {
 	var ret []*net.UDPConn
 	if len(ifaces) == 0 {
 		// special case: listen on all interfaces
 		conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
 		if err != nil {
+			closeConns(ret)
 			return nil, err
 		}
 		ret = append(ret, conn)
@@ -192,6 +202,7 @@ func makeConns(ifaces []net.Interface) ([]*net.UDPConn, error) {
 			conn, err := listenUDPOnInterface("udp",
 				&net.UDPAddr{IP: net.IPv4zero, Port: 0}, &iface)
 			if err != nil {
+				closeConns(ret)
 				return nil, err
 			}
 			ret = append(ret, conn)
