@@ -73,12 +73,14 @@ func handleMdnsAnswer(answer dns.RR, queryType uint16, from net.Addr) (*netip.Ad
 func readMdnsResponses(
 	udpconn *net.UDPConn, timeout time.Duration, queryType uint16, c chan netip.Addr) {
 
-	readBuf := make([]byte, 1500)
 	err := udpconn.SetReadDeadline(time.Now().Add(timeout))
 	if err != nil {
-		panic(err)
+		slog.Error("can't set read deadline",
+			slog.Any("udpconn", udpconn), slog.Any("error", err))
+		return
 	}
 
+	readBuf := make([]byte, 1500)
 	for {
 		n, from, err := udpconn.ReadFrom(readBuf)
 		if err != nil {
